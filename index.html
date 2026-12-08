@@ -107,7 +107,7 @@ function voteBox(e){const v={...e.votes,...drafts[e.id]?.votes},dis=canWrite?'':
  return`<fieldset style="border:1px solid var(--line);border-radius:7px;margin:8px 0 0;padding:4px 12px 10px"><legend style="font-size:13px;font-weight:600">Member votes</legend>${Object.keys(e.votes).length?'<div class="mute">Member list is kept as it was when this item was voted.</div>':''}${roster(e).map((n,i)=>`<div style="display:flex;gap:10px;align-items:center;margin-top:6px"><label for="${e.id}-vote${i}" style="margin:0;flex:1;font-weight:400">${esc(n)}</label><select id="${e.id}-vote${i}" data-id="${e.id}" data-vote="${esc(n)}" style="width:140px"${dis}>${opts(['Yay','Nay'],v[n]||'','No vote')}</select></div>`).join('')}<div class="mute" id="${e.id}-tally" style="margin-top:8px">${tally(Object.fromEntries(Object.entries(v).filter(x=>x[1])))}</div></fieldset>`}
 function card(e){const isOpen=open.has(e.id);
  return`<details class="entry" data-entry="${e.id}"${isOpen?' open':''}><summary><span class="id">${e.id}</span><span style="flex:1;min-width:200px">${esc(e.title)}<br><span class="mute">${e.sec?'County '+esc(e.sec)+' → ':''}2024: ${esc(e.s24||'to be assigned')}</span></span>${ftag(e)}${e.err?tag('Drafting error','warn'):''}${tag(e.type,'info')}${dtag(e)}</summary>${isOpen?`<div class="body">
- ${e.replacedTitle?`<p class="info"><b>Updated by suggestion:</b> ${esc(e.replacedTitle)}</p>`:''}${e.history.length?`<details><summary>Previous versions (${e.history.length})</summary><pre>${esc(e.history.slice().reverse().map(h=>['Replaced '+new Date(h.at).toLocaleString(),...[['Title',h.title],['Proposed change',h.proposed],['Rationale',h.rationale],['Source/Evidence (if any)',h.source],['Inspector Input',h.inspector],['Discussion',h.discussion],['Recommendation',h.recommendation],['Votes',Object.entries(h.votes||{}).filter(x=>x[1]).map(x=>x[0]+': '+x[1]).join('; ')],['Disposition',[h.disposition,h.dispDate].filter(Boolean).join(' ')],['Approved text',h.approved]].filter(x=>x[1]).map(x=>x[0]+': '+x[1])].join('\n')).join('\n\n'))}</pre></details>`:''}
+ ${e.replacedTitle?`<p class="info"><b>Updated by suggestion:</b> ${esc(e.replacedTitle)}</p><p><button class="act" data-split="${e.id}"${canWrite?'':' disabled'}>Move this suggestion to its own review number</button> <span class="mute" role="status">${esc(msg[e.id]||'')}</span></p>`:''}${e.history.length?`<details><summary>Previous versions (${e.history.length})</summary><pre>${esc(e.history.slice().reverse().map(h=>['Replaced '+new Date(h.at).toLocaleString(),...[['Title',h.title],['Proposed change',h.proposed],['Rationale',h.rationale],['Source/Evidence (if any)',h.source],['Inspector Input',h.inspector],['Discussion',h.discussion],['Recommendation',h.recommendation],['Votes',Object.entries(h.votes||{}).filter(x=>x[1]).map(x=>x[0]+': '+x[1]).join('; ')],['Disposition',[h.disposition,h.dispDate].filter(Boolean).join(' ')],['Approved text',h.approved]].filter(x=>x[1]).map(x=>x[0]+': '+x[1])].join('\n')).join('\n\n'))}</pre></details>`:''}
  ${e.isNew&&matches(e.s24,e.sub).some(m=>m.id!==e.id)?`<p class="mute">Same code section also in: ${matches(e.s24,e.sub).filter(m=>m.id!==e.id).map(m=>m.id).join(', ')}</p>`:''}
  ${e.note?`<p><b>2024 review.</b> ${esc(e.note)}</p>`:''}${e.err?`<p class="warn"><b>Drafting issue.</b> ${esc(e.err)}</p>`:''}
  ${e.isNew?control(e,['title','Title','input'])+control(e,['current','Current text','textarea']):`<p><b>Current county amendment (2021)</b></p>${e.current?`<pre>${esc(e.current)}</pre>`:'<p class="mute">No county text.</p>'}`}
@@ -190,6 +190,23 @@ function within(e,n){if(/local|renumber/.test(e.s24))return false;
   if(b.length===a.length&&t.length>i&&t.slice(0,i).join('.')===a.slice(0,i).join('.')&&+t[i]>=+a[i]&&+t[i]<=+b[i])return true}return false}
 function matches(text,sub){const want=String(text||'').toUpperCase().match(NUM)||[],ibc=/IBC/i.test(text||'');if(!want.length)return[];
  return all().filter(e=>(ibc||!e.sec.startsWith('IBC'))&&want.some(n=>covered(e).has(n)||within(e,n))).sort((a,b)=>(!!b.touched-!!a.touched)||((b.sub===sub)-(a.sub===sub))||a.id.localeCompare(b.id))}
+// undo an earlier overwrite: the suggestion gets its own number and the review goes back to how it was
+async function split(id){if(busy.has(id))return;const key=keyOf(id),e=all().find(x=>x.id===id),title=e?.replacedTitle;if(!title)return;
+ if(!confirm('Move "'+title+'" to its own review number and put '+id+' back the way it was before?'+(drafts[id]?' Unsaved typing on '+id+' will be discarded.':'')))return;
+ busy.add(id);msg[id]='Moving…';render();
+ try{const snap=await db.doc('entries/'+key).get(),old=snap.exists?snap.data():{};if(!old.replacedTitle)throw{code:'unavailable'};saved={...saved,[key]:old};
+  let to=Object.keys(saved).find(k=>saved[k].splitFrom===key&&saved[k].title===old.replacedTitle);
+  if(!to){let n=+nextFree(e.sub).slice(2);for(let i=0;i<20&&!to;i++,n++){const k=e.sub+'-'+String(n).padStart(3,'0'),ref=db.doc('entries/'+k);
+     const lease=await ref.acquire({holder:me,ttlMs:5000});if(!lease.acquired||(await ref.get()).exists)continue;
+     const body={...old,isNew:true,splitFrom:key,type:'New',title:old.replacedTitle,s24:old.s24||e.s24||e.sec||'',current:e.isNew?old.current||'':'',updatedAt:new Date().toISOString()};
+     delete body.replacedTitle;delete body.history;await ref.set(body);saved={...saved,[k]:body};to=k}}
+  if(!to)throw{code:'unavailable'};
+  const history=Array.isArray(old.history)?old.history.slice():[],h=history.pop(),back={...old,history,updatedAt:new Date().toISOString()};
+  delete back.replacedTitle;delete back.type;
+  for(const k of['proposed','rationale','source','inspector','discussion','permit','referred','recommendation','approved','dispDate'])back[k]=h?.[k]||'';
+  back.disposition=h?.disposition||'Pending';back.votes=h?.votes||{};back.voters=h?.voters||[];if(e.isNew&&h?.title)back.title=h.title;
+  await db.doc('entries/'+key).set(back);saved={...saved,[key]:back};delete drafts[id];msg[id]='Moved to '+to+'.';open.add(id);open.add(to)
+ }catch(x){msg[id]='Not moved. '+why(x)}busy.delete(id);render()}
 async function submitNew(){const f=form;if(!f.sub||!(f.title||'').trim()||!(f.proposed||'').trim()||!(f.rationale||'').trim()){msg.new='Choose a sub-committee and fill in title, proposed change and rationale.';return render()}
  if(busy.has('new'))return;busy.add('new');msg.new='Submitting…';render();
  try{let n=+nextFree(f.sub).slice(2),done='';for(let i=0;i<20&&!done;i++,n++){const id=f.sub+'-'+String(n).padStart(3,'0'),ref=db.doc('entries/'+id);const lease=await ref.acquire({holder:me,ttlMs:5000});if(!lease.acquired)continue;const snap=await ref.get();if(snap.exists&&snap.data().isNew)continue;
@@ -227,6 +244,7 @@ document.addEventListener('click',ev=>{const t=ev.target.closest('button,summary
  if(t.dataset.find){const f=t.dataset.find;if(f==='SUB')return go('new');go('chg');flt.f=f;return render()}
  if(t.dataset.go){const id=t.dataset.go;go(id[0]);open.add(id);render();document.querySelector(`[data-entry="${id}"]`)?.scrollIntoView();return}
  if(t.dataset.save)return save(t.dataset.save);
+ if(t.dataset.split)return split(t.dataset.split);
  if(t.dataset.msave)return saveMembers(t.dataset.msave);
  if(t.id==='dl')return download();
  if(t.tagName==='SUMMARY'&&t.parentElement.dataset.entry){ev.preventDefault();const id=t.parentElement.dataset.entry;open.has(id)?open.delete(id):open.add(id);render();document.querySelector(`[data-entry="${id}"] summary`).focus({preventScroll:true})}});
